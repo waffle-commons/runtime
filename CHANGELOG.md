@@ -12,6 +12,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - S-B1-07 (LOW, queue).
 - S-B1-08 (LOW, queue).
 - S-A10-01 (MEDIUM, runtime).
+- S-A03-04 (LOW, runtime).
 
 ### Deprecated
 - `ProcessAuditRunner::openProcess()`, since 0.1.0-beta8, removed in 1.0.0-RC1: PHP cannot declare its `resource|false` return. Override `startProcess()` instead; the runner no longer calls it (M-kernel-07).
