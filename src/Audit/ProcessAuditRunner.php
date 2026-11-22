@@ -6,6 +6,7 @@ namespace Waffle\Commons\Runtime\Audit;
 
 use Closure;
 use Waffle\Commons\Contracts\Runtime\AuditRunnerInterface;
+use Waffle\Commons\Runtime\Exception\ValidationException;
 
 /**
  * {@see AuditRunnerInterface} adapter backed by `proc_open`.
@@ -14,10 +15,16 @@ use Waffle\Commons\Contracts\Runtime\AuditRunnerInterface;
  * string interpolation / injection surface and none of the lint-banned
  * `exec`/`system`/`shell_exec`/`passthru` helpers are touched. Stdout and stderr
  * are read non-blocking and split into lines, so a long audit streams to the
- * caller as it runs instead of buffering until completion.
+ * caller as it runs instead of buffering until completion. A run that outlives
+ * its deadline is stopped and reports {@see self::EXIT_TIMED_OUT}.
  *
- * Not `final` only so tests can override the {@see self::openProcess()} seam and
- * exercise the start-failure path; it carries no other extension point.
+ * The run is three steps: {@see self::startProcess()} spawns the child and returns
+ * a typed {@see AuditProcess} (or null), {@see AuditProcess::pump()} streams its
+ * output as lines until it ends or the deadline passes, then the process is reaped.
+ *
+ * Not `final` only so tests can override the {@see self::startProcess()} and
+ * {@see self::openProcess()} seams and exercise the start-failure path; it carries
+ * no other extension point.
  */
 readonly class ProcessAuditRunner implements AuditRunnerInterface
 {
@@ -30,6 +37,22 @@ readonly class ProcessAuditRunner implements AuditRunnerInterface
     /** Exit code reported when the process cannot be started at all. */
     public const int EXIT_CANNOT_EXECUTE = 127;
 
+    /** Exit code reported when the process outlived its deadline and was stopped. */
+    public const int EXIT_TIMED_OUT = 124;
+
+    /** Default deadline of one audit run, in seconds. */
+    public const int DEFAULT_TIMEOUT_SECONDS = 900;
+
+    private const int NANOSECONDS_PER_SECOND = 1_000_000_000;
+
+    public function __construct(
+        private int $timeoutSeconds = self::DEFAULT_TIMEOUT_SECONDS,
+    ) {
+        if ($timeoutSeconds < 1) {
+            throw new ValidationException('The audit timeout must be at least one second.', 'timeoutSeconds');
+        }
+    }
+
     #[\Override]
     public function run(string $scriptPath, string $workingDirectory, array $arguments, Closure $onLine): int
     {
@@ -41,6 +64,33 @@ readonly class ProcessAuditRunner implements AuditRunnerInterface
             return self::EXIT_CANNOT_EXECUTE;
         }
 
+        $process = $this->startProcess($command, $workingDirectory);
+        if ($process === null) {
+            $onLine(sprintf('Unable to start audit process: %s', implode(' ', $command)), true);
+
+            return self::EXIT_CANNOT_EXECUTE;
+        }
+
+        $deadlineNs = hrtime(true) + ($this->timeoutSeconds * self::NANOSECONDS_PER_SECOND);
+        if ($process->pump($onLine, $deadlineNs)) {
+            return $process->close();
+        }
+
+        $process->terminate();
+        $onLine(sprintf('Audit process exceeded its %d s deadline and was stopped.', $this->timeoutSeconds), true);
+
+        return self::EXIT_TIMED_OUT;
+    }
+
+    /**
+     * Spawns the audit process with stdin closed and both output pipes
+     * non-blocking. Returns null, with every opened resource released, when the
+     * process or one of its pipes could not be opened.
+     *
+     * @param list<string> $command
+     */
+    protected function startProcess(array $command, string $workingDirectory): ?AuditProcess
+    {
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['pipe', 'w'],
@@ -48,61 +98,36 @@ readonly class ProcessAuditRunner implements AuditRunnerInterface
         ];
 
         $pipes = [];
-        $process = $this->openProcess($command, $descriptors, $pipes, $workingDirectory);
+        $handle = $this->openProcess($command, $descriptors, $pipes, $workingDirectory);
         // `?? null` + is_resource narrows each pipe to a resource for strict array-index analysis.
         $stdin = $pipes[0] ?? null;
         $stdout = $pipes[1] ?? null;
         $stderr = $pipes[2] ?? null;
-        if (!is_resource($process) || !is_resource($stdin) || !is_resource($stdout) || !is_resource($stderr)) {
-            $onLine(sprintf('Unable to start audit process: %s', implode(' ', $command)), true);
+        if (!is_resource($handle) || !is_resource($stdin) || !is_resource($stdout) || !is_resource($stderr)) {
+            foreach ($pipes as $pipe) {
+                if (!is_resource($pipe)) {
+                    continue;
+                }
+                fclose($pipe);
+            }
+            if (is_resource($handle)) {
+                proc_close($handle);
+            }
 
-            return self::EXIT_CANNOT_EXECUTE;
+            return null;
         }
 
         fclose($stdin);
         stream_set_blocking($stdout, false);
         stream_set_blocking($stderr, false);
 
-        $buffers = [1 => '', 2 => ''];
-        $running = true;
-        while ($running) {
-            $read = [$stdout, $stderr];
-            $write = null;
-            $except = null;
-            if (stream_select($read, $write, $except, 0, self::SELECT_TIMEOUT_US) === false) {
-                break;
-            }
-
-            foreach ($read ?? [] as $stream) {
-                $isError = $stream === $stderr;
-                $key = $isError ? 2 : 1;
-                $chunk = fread($stream, self::READ_CHUNK);
-                if (!is_string($chunk) || $chunk === '') {
-                    continue;
-                }
-                $buffers[$key] = $this->emitLines($buffers[$key] . $chunk, $isError, $onLine);
-            }
-
-            $status = proc_get_status($process);
-            $running = $status['running'] === true || !feof($stdout) || !feof($stderr);
-        }
-
-        // Flush any trailing partial line that never ended with a newline.
-        foreach ([1 => false, 2 => true] as $key => $isError) {
-            if ($buffers[$key] === '') {
-                continue;
-            }
-            $onLine($buffers[$key], $isError);
-        }
-
-        fclose($stdout);
-        fclose($stderr);
-
-        return proc_close($process);
+        return new AuditProcess(['process' => $handle, 'stdout' => $stdout, 'stderr' => $stderr]);
     }
 
     /**
      * Seam over native `proc_open` so the start-failure branch is testable.
+     * {@see self::startProcess()} is the typed seam; this one keeps its signature
+     * for existing overrides until the 1.0 API allows a typed return.
      *
      * @param list<string> $command
      * @param array<int, array{0: string, 1: string}> $descriptors
@@ -113,21 +138,5 @@ readonly class ProcessAuditRunner implements AuditRunnerInterface
     protected function openProcess(array $command, array $descriptors, array &$pipes, string $workingDirectory)
     {
         return proc_open($command, $descriptors, $pipes, $workingDirectory);
-    }
-
-    /**
-     * Emits each complete line in $buffer via $onLine; returns the trailing
-     * partial line (text after the last newline) for the next read to complete.
-     *
-     * @param Closure(string $line, bool $isError): void $onLine
-     */
-    private function emitLines(string $buffer, bool $isError, Closure $onLine): string
-    {
-        while (($pos = strpos($buffer, "\n")) !== false) {
-            $onLine(rtrim(substr($buffer, 0, $pos), "\r"), $isError);
-            $buffer = substr($buffer, $pos + 1);
-        }
-
-        return $buffer;
     }
 }
