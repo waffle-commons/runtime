@@ -72,23 +72,6 @@ final class ProcessAuditRunnerTest extends AbstractTestCase
         static::assertTrue($lines[0][1], 'The failure must be reported on the error stream');
     }
 
-    public function testProcessStartFailureReportsCannotExecute(): void
-    {
-        /** @var list<array{0: string, 1: bool}> $lines */
-        $lines = [];
-
-        $exit = new StartFailureRunner()->run('-c', $this->workingDirectory(), ['true'], static function (
-            string $line,
-            bool $isError,
-        ) use (&$lines): void {
-            $lines[] = [$line, $isError];
-        });
-
-        static::assertSame(ProcessAuditRunner::EXIT_CANNOT_EXECUTE, $exit);
-        static::assertNotSame([], $lines);
-        static::assertTrue($lines[0][1], 'A start failure must be reported on the error stream');
-    }
-
     public function testTypedStartSeamReturningNullReportsCannotExecute(): void
     {
         /** @var list<array{0: string, 1: bool}> $lines */
@@ -109,16 +92,6 @@ final class ProcessAuditRunnerTest extends AbstractTestCase
     public function testAPartialStartReleasesWhatWasOpenedAndReportsCannotExecute(): void
     {
         $noop = static function (string $line, bool $isError): void {};
-
-        $orphanPipes = new OrphanPipesRunner();
-        static::assertSame(ProcessAuditRunner::EXIT_CANNOT_EXECUTE, $orphanPipes->run(
-            '-c',
-            $this->workingDirectory(),
-            ['true'],
-            $noop,
-        ));
-        static::assertNotNull($orphanPipes->pipe);
-        static::assertFalse(is_resource($orphanPipes->pipe->value), 'An opened pipe must be closed');
 
         static::assertSame(ProcessAuditRunner::EXIT_CANNOT_EXECUTE, new MissingStderrRunner()->run(
             '-c',
@@ -190,19 +163,6 @@ final class ProcessAuditRunnerTest extends AbstractTestCase
 }
 
 /**
- * Test double that forces the {@see ProcessAuditRunner::openProcess()} seam to
- * fail, exercising the "cannot start" branch deterministically.
- */
-final readonly class StartFailureRunner extends ProcessAuditRunner
-{
-    #[\Override]
-    protected function openProcess(array $command, array $descriptors, array &$pipes, string $workingDirectory)
-    {
-        return false;
-    }
-}
-
-/**
  * Test double for the typed {@see ProcessAuditRunner::startProcess()} seam.
  */
 final readonly class TypedStartFailureRunner extends ProcessAuditRunner
@@ -215,50 +175,13 @@ final readonly class TypedStartFailureRunner extends ProcessAuditRunner
 }
 
 /**
- * Holds the pipe a {@see OrphanPipesRunner} handed out, for the closed-check.
- */
-final class PipeBox
-{
-    /** @var resource|null */
-    public $value = null;
-}
-
-/**
- * Test double whose `proc_open` seam opens a pipe yet reports failure.
- */
-final readonly class OrphanPipesRunner extends ProcessAuditRunner
-{
-    public PipeBox $pipe;
-
-    public function __construct()
-    {
-        parent::__construct();
-        $this->pipe = new PipeBox();
-    }
-
-    #[\Override]
-    protected function openProcess(array $command, array $descriptors, array &$pipes, string $workingDirectory)
-    {
-        $stream = fopen('php://memory', 'r');
-        if (is_resource($stream)) {
-            $pipes = [1 => $stream];
-            $this->pipe->value = $stream;
-        }
-
-        return false;
-    }
-}
-
-/**
  * Test double whose process starts without a stderr pipe.
  */
 final readonly class MissingStderrRunner extends ProcessAuditRunner
 {
     #[\Override]
-    protected function openProcess(array $command, array $descriptors, array &$pipes, string $workingDirectory)
+    protected function descriptors(): array
     {
-        unset($descriptors[2]);
-
-        return parent::openProcess($command, $descriptors, $pipes, $workingDirectory);
+        return [0 => ['pipe', 'r'], 1 => ['pipe', 'w']];
     }
 }

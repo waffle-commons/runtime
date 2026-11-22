@@ -23,8 +23,7 @@ use Waffle\Commons\Runtime\Exception\ValidationException;
  * output as lines until it ends or the deadline passes, then the process is reaped.
  *
  * Not `final` only so tests can override the {@see self::startProcess()} and
- * {@see self::openProcess()} seams and exercise the start-failure path; it carries
- * no other extension point.
+ * {@see self::descriptors()} seams and exercise the start-failure paths; it carries no other extension point.
  */
 readonly class ProcessAuditRunner implements AuditRunnerInterface
 {
@@ -91,14 +90,8 @@ readonly class ProcessAuditRunner implements AuditRunnerInterface
      */
     protected function startProcess(array $command, string $workingDirectory): ?AuditProcess
     {
-        $descriptors = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
-
         $pipes = [];
-        $handle = $this->openProcess($command, $descriptors, $pipes, $workingDirectory);
+        $handle = proc_open($command, $this->descriptors(), $pipes, $workingDirectory);
         // `?? null` + is_resource narrows each pipe to a resource for strict array-index analysis.
         $stdin = $pipes[0] ?? null;
         $stdout = $pipes[1] ?? null;
@@ -125,9 +118,26 @@ readonly class ProcessAuditRunner implements AuditRunnerInterface
     }
 
     /**
-     * Seam over native `proc_open` so the start-failure branch is testable.
-     * {@see self::startProcess()} is the typed seam; this one keeps its signature
-     * for existing overrides until the 1.0 API allows a typed return.
+     * The child's stdio: stdin read, stdout and stderr written. A test seam for the
+     * partial-start cleanup, like {@see self::startProcess()}.
+     *
+     * @return array<int, array{0: string, 1: string}>
+     */
+    protected function descriptors(): array
+    {
+        return [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+    }
+
+    /**
+     * Former seam over native `proc_open`. The runner no longer calls it: it stays
+     * only so a subclass that overrides it still loads, until it is removed.
+     *
+     * @deprecated since 0.1.0-beta8, removed in 1.0.0-RC1: PHP cannot declare its
+     *             `resource|false` return; override {@see self::startProcess()} instead.
      *
      * @param list<string> $command
      * @param array<int, array{0: string, 1: string}> $descriptors

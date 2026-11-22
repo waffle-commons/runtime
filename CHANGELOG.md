@@ -13,8 +13,12 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - S-B1-08 (LOW, queue).
 - S-A10-01 (MEDIUM, runtime).
 
+### Deprecated
+- `ProcessAuditRunner::openProcess()`, since 0.1.0-beta8, removed in 1.0.0-RC1: PHP cannot declare its `resource|false` return. Override `startProcess()` instead; the runner no longer calls it (M-kernel-07).
+
 ### Changed
 - `ProcessAuditRunner` starts its process through a new typed `startProcess()` seam returning an `AuditProcess`, which streams the output as lines; a run now has a deadline (`timeoutSeconds`, default 900 s) and reports exit code 124 when it is stopped (M-kernel-07, M-kernel-11).
+- `ProcessAuditRunner` opens its process with `proc_open` directly and no longer calls `openProcess()`; its stdio spec comes from a typed protected `descriptors()` seam (M-kernel-07).
 - `WaffleRuntime` declares its two collaborators as promoted `readonly` constructor properties (M-kernel-06); its constructor signature is unchanged.
 - CI: TruffleHog v3.100.0 (pinned with its `version:` input), igor-php 0.11.0 (pinned for every step of the igor job), Composer 2.11.2 and the Codecov CLI v11.3.2, each a fixed release.
 - Development dependencies: PHPUnit 12.5.45, psalm 6.20.13 and igor-php `^0.11.0`. `phpunit.xml` drops `cacheResult`, the PHPUnit 12.5 default.
