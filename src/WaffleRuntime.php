@@ -47,14 +47,10 @@ final class WaffleRuntime implements RuntimeInterface
     /** Last-resort status when the kernel throws instead of returning a response. */
     private const int STATUS_SERVER_ERROR = 500;
 
-    private readonly GlobalsFactoryInterface $globalsFactory;
-    private readonly ResponseEmitterInterface $emitter;
-
-    public function __construct(GlobalsFactoryInterface $globalsFactory, ResponseEmitterInterface $emitter)
-    {
-        $this->globalsFactory = $globalsFactory;
-        $this->emitter = $emitter;
-    }
+    public function __construct(
+        private readonly GlobalsFactoryInterface $globalsFactory,
+        private readonly ResponseEmitterInterface $emitter,
+    ) {}
 
     #[\Override]
     public function loop(KernelInterface $kernel, int $maxRequests = 500): void
