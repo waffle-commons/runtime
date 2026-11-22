@@ -8,6 +8,7 @@ use Closure;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use RuntimeException;
+use Throwable;
 use Waffle\Commons\Contracts\Core\KernelInterface;
 use Waffle\Commons\Contracts\Core\TerminableInterface;
 use Waffle\Commons\Contracts\Http\GlobalsFactoryInterface;
@@ -40,6 +41,12 @@ final class WaffleRuntime implements RuntimeInterface
      */
     private const int GC_INTERVAL = 50;
 
+    /** Last-resort status when the request cannot be built from the SAPI. */
+    private const int STATUS_BAD_REQUEST = 400;
+
+    /** Last-resort status when the kernel throws instead of returning a response. */
+    private const int STATUS_SERVER_ERROR = 500;
+
     private readonly GlobalsFactoryInterface $globalsFactory;
     private readonly ResponseEmitterInterface $emitter;
 
@@ -64,11 +71,26 @@ final class WaffleRuntime implements RuntimeInterface
 
             try {
                 // Build a fresh PSR-7 request from the per-request superglobals
-                // FrankenPHP repopulates inside this callback.
-                $request = $this->globalsFactory->createFromGlobals();
+                // FrankenPHP repopulates inside this callback. This runs before any
+                // error-handling middleware exists, so a request the factory refuses
+                // (a hostile Host, an unsupported method) is answered here.
+                try {
+                    $request = $this->globalsFactory->createFromGlobals();
+                } catch (Throwable) {
+                    self::emitFallback(self::STATUS_BAD_REQUEST, 'Bad Request');
 
-                // Hot path: turn the Request into a Response via the Kernel.
-                $response = $kernel->handle($request);
+                    return;
+                }
+
+                // Hot path: turn the Request into a Response via the Kernel. A throw
+                // here escaped the kernel's own error handling: last-resort 500.
+                try {
+                    $response = $kernel->handle($request);
+                } catch (Throwable) {
+                    self::emitFallback(self::STATUS_SERVER_ERROR, 'Internal Server Error');
+
+                    return;
+                }
 
                 // Emit the Response to the client.
                 $this->emitter->emit($response);
@@ -185,6 +207,23 @@ final class WaffleRuntime implements RuntimeInterface
         $handler();
 
         return null;
+    }
+
+    /**
+     * Last-resort response written straight to the SAPI, with a fixed body and no
+     * detail of the failure: nothing of the request graph is trusted at this point,
+     * the emitter included. Skipped when output has already started.
+     */
+    private static function emitFallback(int $status, string $body): void
+    {
+        if (headers_sent()) {
+            return;
+        }
+
+        http_response_code($status);
+        header('Content-Type: text/plain; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo $body;
     }
 
     /**
