@@ -199,8 +199,9 @@ namespace WaffleTests\Commons\Runtime {
          * once, reads the refusal, and handles the one current request itself.
          */
         #[DataProvider('nonWorkerFlags')]
-        public function testClassicModeIsDetectedFromFrankenphpsRefusalAndServesExactlyOneRequest(string|false $flag): void
-        {
+        public function testClassicModeIsDetectedFromFrankenphpsRefusalAndServesExactlyOneRequest(
+            string|false $flag,
+        ): void {
             WorkerModeMockState::$frankenphpAvailable = true;
             WorkerModeMockState::$workerFlag = $flag;
             WorkerModeMockState::$classicMode = true;
