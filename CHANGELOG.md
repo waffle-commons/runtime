@@ -15,9 +15,13 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - S-A03-04 (LOW, runtime).
 
 ### Deprecated
+- `Exception\ValidationException`, runtime's copy of the framework's validation failure: throw utils' `Waffle\Commons\Utils\Exception\ValidationException` (the audit classes now do) and catch contracts' `ValidationExceptionInterface`. Removed in 1.0.0-RC1 (D-101).
 - `ProcessAuditRunner::openProcess()`, since 0.1.0-beta8, removed in 1.0.0-RC1: PHP cannot declare its `resource|false` return. Override `startProcess()` instead; the runner no longer calls it (M-kernel-07).
 
 ### Changed
+- `WaffleRuntime` catches a throw from the response emitter or from `terminate()`, reports it through a new optional PSR-3 `LoggerInterface` constructor parameter, and keeps serving; `terminate()` still runs after a failed emit. A failed `reset()` still propagates and ends the worker (D-140, the `RuntimeInterface` failure rules).
+- `IgorAuditConfig` and `ProcessAuditRunner` throw utils' `ValidationException` (code 422, as before) instead of runtime's deprecated copy (D-101).
+- Requires `psr/log` ^3.0 and `waffle-commons/utils`.
 - `ProcessAuditRunner` starts its process through a new typed `startProcess()` seam returning an `AuditProcess`, which streams the output as lines; a run now has a deadline (`timeoutSeconds`, default 900 s) and reports exit code 124 when it is stopped (M-kernel-07, M-kernel-11).
 - `ProcessAuditRunner` opens its process with `proc_open` directly and no longer calls `openProcess()`; its stdio spec comes from a typed protected `descriptors()` seam (M-kernel-07).
 - `WaffleRuntime` declares its two collaborators as promoted `readonly` constructor properties (M-kernel-06); its constructor signature is unchanged.

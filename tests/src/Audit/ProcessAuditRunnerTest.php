@@ -7,12 +7,11 @@ namespace WaffleTests\Commons\Runtime\Audit;
 use PHPUnit\Framework\Attributes\CoversClass;
 use Waffle\Commons\Runtime\Audit\AuditProcess;
 use Waffle\Commons\Runtime\Audit\ProcessAuditRunner;
-use Waffle\Commons\Runtime\Exception\ValidationException;
+use Waffle\Commons\Utils\Exception\ValidationException;
 use WaffleTests\Commons\Runtime\AbstractTestCase;
 
 #[CoversClass(ProcessAuditRunner::class)]
 #[CoversClass(AuditProcess::class)]
-#[CoversClass(ValidationException::class)]
 final class ProcessAuditRunnerTest extends AbstractTestCase
 {
     public function testStreamsStdoutAndStderrAndReturnsExitCode(): void

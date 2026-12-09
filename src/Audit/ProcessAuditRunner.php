@@ -6,7 +6,7 @@ namespace Waffle\Commons\Runtime\Audit;
 
 use Closure;
 use Waffle\Commons\Contracts\Runtime\AuditRunnerInterface;
-use Waffle\Commons\Runtime\Exception\ValidationException;
+use Waffle\Commons\Utils\Exception\ValidationException;
 
 /**
  * {@see AuditRunnerInterface} adapter backed by `proc_open`.

@@ -165,7 +165,10 @@ class WaffleRuntimeTest extends AbstractTestCase
         static::assertNotNull($constructor);
 
         $parameters = $constructor->getParameters();
-        static::assertSame(['globalsFactory', 'emitter'], array_map(static fn($p) => $p->getName(), $parameters));
+        static::assertSame(
+            ['globalsFactory', 'emitter', 'logger'],
+            array_map(static fn($p) => $p->getName(), $parameters),
+        );
         foreach ($parameters as $parameter) {
             static::assertTrue($parameter->isPromoted(), $parameter->getName() . ' must be a promoted property');
             $property = new ReflectionClass(WaffleRuntime::class)->getProperty($parameter->getName());

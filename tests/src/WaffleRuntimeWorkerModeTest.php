@@ -276,7 +276,8 @@ namespace WaffleTests\Commons\Runtime {
         /**
          * A RuntimeException thrown by the handler itself during the first call must not be
          * read as FrankenPHP's classic-mode refusal: it propagates, and the request is not
-         * served a second time.
+         * served a second time. A failed reset() is the handler failure that propagates: an
+         * emitter or terminate() failure is reported and contained (D-140).
          */
         public function testHandlerFailureOnTheFirstCallPropagatesAndIsNotMistakenForClassicMode(): void
         {
@@ -289,13 +290,13 @@ namespace WaffleTests\Commons\Runtime {
 
             $this->kernel->expects($this->once())->method('boot')->willReturnSelf();
             $this->kernel->expects($this->once())->method('handle')->willReturn($response);
-            $this->kernel->expects($this->once())->method('reset');
+            $this->kernel
+                ->expects($this->once())
+                ->method('reset')
+                ->willThrowException(new RuntimeException('Reset failed'));
 
             $this->globalsFactory->expects($this->once())->method('createFromGlobals')->willReturn($request);
-            $this->emitter
-                ->expects($this->once())
-                ->method('emit')
-                ->willThrowException(new RuntimeException('Emitter failed'));
+            $this->emitter->expects($this->once())->method('emit')->with($response);
 
             $runtime = new WaffleRuntime($this->globalsFactory, $this->emitter);
 
@@ -303,7 +304,7 @@ namespace WaffleTests\Commons\Runtime {
                 $runtime->loop($this->kernel);
                 static::fail('The handler failure must propagate.');
             } catch (RuntimeException $caught) {
-                static::assertSame('Emitter failed', $caught->getMessage());
+                static::assertSame('Reset failed', $caught->getMessage());
             }
 
             static::assertSame(1, WorkerModeMockState::$handleInvocations);

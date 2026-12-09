@@ -7,6 +7,7 @@ namespace Waffle\Commons\Runtime;
 use Closure;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Throwable;
 use Waffle\Commons\Contracts\Core\KernelInterface;
@@ -30,6 +31,10 @@ use Waffle\Commons\Contracts\Runtime\RuntimeInterface;
  * worker shutdown. This is what prevents User-Context, open-transaction, and
  * prepared-statement bleed from request N into request N+1.
  *
+ * Failures follow {@see RuntimeInterface::loop()}: a throw from the emitter or from terminate() is reported
+ * through the optional PSR-3 logger and the worker keeps serving; a failed reset() propagates and ends the
+ * worker, since state that could not be released must not reach the next request.
+ *
  * It contains NO concrete domain dependencies, ensuring maximum decoupling.
  */
 final class WaffleRuntime implements RuntimeInterface
@@ -50,6 +55,7 @@ final class WaffleRuntime implements RuntimeInterface
     public function __construct(
         private readonly GlobalsFactoryInterface $globalsFactory,
         private readonly ResponseEmitterInterface $emitter,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     #[\Override]
@@ -88,15 +94,8 @@ final class WaffleRuntime implements RuntimeInterface
                     return;
                 }
 
-                // Emit the Response to the client.
-                $this->emitter->emit($response);
-
-                // Post-response hook (terminate): heavy async work runs AFTER the
-                // client already holds the response, BEFORE request-state reset.
-                // Optional capability — skipped for non-terminable kernels.
-                if ($kernel instanceof TerminableInterface) {
-                    $kernel->terminate($request, $response);
-                }
+                // Emit the Response, then run the kernel's post-response work.
+                $this->finish($kernel, $request, $response);
             } finally {
                 // ΔM=0 INVARIANT — release request-scoped state AFTER each request
                 // (even on throw), before the next iteration. This is the single
@@ -203,6 +202,34 @@ final class WaffleRuntime implements RuntimeInterface
         $handler();
 
         return null;
+    }
+
+    /**
+     * Emits the response, then runs the post-response hook (terminate): heavy work runs AFTER the client holds
+     * the response, BEFORE request-state reset, and is skipped for a kernel that is not terminable. The client
+     * may already hold the response, so a throw from either step is reported and not rethrown (D-140): the
+     * worker keeps serving, and terminate() still runs after a failed emit, once for the request the kernel
+     * handled.
+     */
+    private function finish(KernelInterface $kernel, ServerRequestInterface $request, ResponseInterface $response): void
+    {
+        try {
+            $this->emitter->emit($response);
+        } catch (Throwable $failure) {
+            $this->logger?->error('Emitting the response failed; the worker keeps serving.', ['exception' => $failure]);
+        }
+
+        if (!$kernel instanceof TerminableInterface) {
+            return;
+        }
+
+        try {
+            $kernel->terminate($request, $response);
+        } catch (Throwable $failure) {
+            $this->logger?->error('The kernel\'s post-response work failed; the worker keeps serving.', [
+                'exception' => $failure,
+            ]);
+        }
     }
 
     /**

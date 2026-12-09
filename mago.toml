@@ -31,6 +31,7 @@ namespace = "Waffle\\Commons\\Runtime"
 permit = [
     "Waffle\\Commons\\Runtime\\**",
     "Waffle\\Commons\\Contracts\\**",
+    "Waffle\\Commons\\Utils\\**",
     "@layer:core",
     "@layer:psr",
 ]
