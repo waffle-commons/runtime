@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Waffle\Commons\Runtime\Audit;
 
-use Waffle\Commons\Runtime\Exception\ValidationException;
+use Waffle\Commons\Utils\Exception\ValidationException;
 
 /**
  * Value object describing one Igor audit invocation, consumed by

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 // Namespace-level shims for the WaffleRuntime worker-mode branch.
 // PHP resolves unqualified calls in the current namespace first; the production runtime
-// uses unqualified `function_exists()`, `getenv()` and `frankenphp_handle_request()` so
-// these shims take effect only while this test file is loaded.
+// uses unqualified `function_exists()`, `getenv()`, `frankenphp_handle_request()` and
+// `frankenphp_finish_request()` so these shims take effect only while this test file is loaded.
 namespace Waffle\Commons\Runtime {
     use WaffleTests\Commons\Runtime\WorkerModeMockState;
 
@@ -14,12 +14,20 @@ namespace Waffle\Commons\Runtime {
         if ($name === 'frankenphp_handle_request') {
             return WorkerModeMockState::$frankenphpAvailable;
         }
+        if ($name === 'frankenphp_finish_request') {
+            return WorkerModeMockState::$finishRequestAvailable;
+        }
         return \function_exists($name);
     }
 
     function frankenphp_handle_request(callable $handler): bool
     {
         return WorkerModeMockState::handle($handler);
+    }
+
+    function frankenphp_finish_request(): bool
+    {
+        return WorkerModeMockState::finishRequest();
     }
 
     /**
@@ -41,10 +49,12 @@ namespace WaffleTests\Commons\Runtime {
     use Psr\Http\Message\ResponseInterface;
     use Psr\Http\Message\ServerRequestInterface;
     use RuntimeException;
+    use Waffle\Commons\Contracts\Container\ContainerInterface;
     use Waffle\Commons\Contracts\Core\KernelInterface;
     use Waffle\Commons\Contracts\Http\GlobalsFactoryInterface;
     use Waffle\Commons\Contracts\Http\ResponseEmitterInterface;
     use Waffle\Commons\Runtime\WaffleRuntime;
+    use WaffleTests\Commons\Runtime\Fixture\RecordingKernel;
 
     /**
      * Holds state for the namespace-level shims above. Reset before each test.
@@ -79,6 +89,14 @@ namespace WaffleTests\Commons\Runtime {
          */
         public static array $capturedHandlers = [];
 
+        /** Whether frankenphp_finish_request() exists: FrankenPHP defines it in worker and classic mode alike. */
+        public static bool $finishRequestAvailable = false;
+
+        public static int $finishRequestCalls = 0;
+
+        /** The kernel whose recorded lifecycle the frankenphp_finish_request() shim writes its step into. */
+        public static ?RecordingKernel $lifecycle = null;
+
         public static function reset(): void
         {
             self::$frankenphpAvailable = false;
@@ -87,6 +105,19 @@ namespace WaffleTests\Commons\Runtime {
             self::$runningQueue = [];
             self::$handleInvocations = 0;
             self::$capturedHandlers = [];
+            self::$finishRequestAvailable = false;
+            self::$finishRequestCalls = 0;
+            self::$lifecycle = null;
+        }
+
+        public static function finishRequest(): bool
+        {
+            self::$finishRequestCalls++;
+            if (self::$lifecycle !== null) {
+                self::$lifecycle->calls[] = 'finish-request';
+            }
+
+            return true;
         }
 
         public static function handle(callable $handler): bool
@@ -199,8 +230,9 @@ namespace WaffleTests\Commons\Runtime {
          * once, reads the refusal, and handles the one current request itself.
          */
         #[DataProvider('nonWorkerFlags')]
-        public function testClassicModeIsDetectedFromFrankenphpsRefusalAndServesExactlyOneRequest(string|false $flag): void
-        {
+        public function testClassicModeIsDetectedFromFrankenphpsRefusalAndServesExactlyOneRequest(
+            string|false $flag,
+        ): void {
             WorkerModeMockState::$frankenphpAvailable = true;
             WorkerModeMockState::$workerFlag = $flag;
             WorkerModeMockState::$classicMode = true;
@@ -275,7 +307,8 @@ namespace WaffleTests\Commons\Runtime {
         /**
          * A RuntimeException thrown by the handler itself during the first call must not be
          * read as FrankenPHP's classic-mode refusal: it propagates, and the request is not
-         * served a second time.
+         * served a second time. A failed reset() is the handler failure that propagates: an
+         * emitter or terminate() failure is reported and contained (D-140).
          */
         public function testHandlerFailureOnTheFirstCallPropagatesAndIsNotMistakenForClassicMode(): void
         {
@@ -288,13 +321,13 @@ namespace WaffleTests\Commons\Runtime {
 
             $this->kernel->expects($this->once())->method('boot')->willReturnSelf();
             $this->kernel->expects($this->once())->method('handle')->willReturn($response);
-            $this->kernel->expects($this->once())->method('reset');
+            $this->kernel
+                ->expects($this->once())
+                ->method('reset')
+                ->willThrowException(new RuntimeException('Reset failed'));
 
             $this->globalsFactory->expects($this->once())->method('createFromGlobals')->willReturn($request);
-            $this->emitter
-                ->expects($this->once())
-                ->method('emit')
-                ->willThrowException(new RuntimeException('Emitter failed'));
+            $this->emitter->expects($this->once())->method('emit')->with($response);
 
             $runtime = new WaffleRuntime($this->globalsFactory, $this->emitter);
 
@@ -302,10 +335,102 @@ namespace WaffleTests\Commons\Runtime {
                 $runtime->loop($this->kernel);
                 static::fail('The handler failure must propagate.');
             } catch (RuntimeException $caught) {
-                static::assertSame('Emitter failed', $caught->getMessage());
+                static::assertSame('Reset failed', $caught->getMessage());
             }
 
             static::assertSame(1, WorkerModeMockState::$handleInvocations);
+        }
+
+        /**
+         * @return iterable<string, array{bool}>
+         */
+        public static function frankenphpModes(): iterable
+        {
+            yield 'worker mode' => [false];
+            yield 'classic mode' => [true];
+        }
+
+        /**
+         * FrankenPHP sends a response when the request's handler returns, unless frankenphp_finish_request() hands it
+         * over first. Without that call the client waited for every deferred task: on the workspace production image
+         * a request deferring half a second of work answered in half a second (SPK-01's check, 2026-12-09).
+         */
+        #[AllowMockObjectsWithoutExpectations]
+        #[DataProvider('frankenphpModes')]
+        public function testTheResponseIsHandedToTheClientBetweenEmitAndTerminate(bool $classicMode): void
+        {
+            WorkerModeMockState::$frankenphpAvailable = true;
+            WorkerModeMockState::$finishRequestAvailable = true;
+            WorkerModeMockState::$workerFlag = $classicMode ? false : '1';
+            WorkerModeMockState::$classicMode = $classicMode;
+            WorkerModeMockState::$runningQueue = [true, false];
+            $kernel = $this->recordingKernel();
+            WorkerModeMockState::$lifecycle = $kernel;
+
+            new WaffleRuntime($this->globals(), $this->emitterRecordingInto($kernel))->loop($kernel);
+
+            static::assertSame(['handle', 'emit', 'finish-request', 'terminate', 'reset'], $kernel->calls);
+            static::assertSame(1, WorkerModeMockState::$finishRequestCalls);
+        }
+
+        /** A failed emit may have sent part of the response: the client is released all the same, before terminate(). */
+        #[AllowMockObjectsWithoutExpectations]
+        public function testAFailedEmitStillHandsTheResponseOverBeforeTerminate(): void
+        {
+            WorkerModeMockState::$frankenphpAvailable = true;
+            WorkerModeMockState::$finishRequestAvailable = true;
+            WorkerModeMockState::$workerFlag = '1';
+            WorkerModeMockState::$runningQueue = [true, false];
+            $kernel = $this->recordingKernel();
+            WorkerModeMockState::$lifecycle = $kernel;
+
+            new WaffleRuntime($this->globals(), $this->emitterRecordingInto($kernel, fails: true))->loop($kernel);
+
+            static::assertSame(['handle', 'emit', 'finish-request', 'terminate', 'reset'], $kernel->calls);
+        }
+
+        /** Another SAPI (the CLI, the tests): no FrankenPHP request to hand over, and nothing calls the function. */
+        #[AllowMockObjectsWithoutExpectations]
+        public function testOutsideFrankenphpTheRuntimeEmitsThenTerminates(): void
+        {
+            $kernel = $this->recordingKernel();
+            WorkerModeMockState::$lifecycle = $kernel;
+
+            new WaffleRuntime($this->globals(), $this->emitterRecordingInto($kernel))->loop($kernel);
+
+            static::assertSame(['handle', 'emit', 'terminate', 'reset'], $kernel->calls);
+            static::assertSame(0, WorkerModeMockState::$finishRequestCalls);
+        }
+
+        private function recordingKernel(): RecordingKernel
+        {
+            return new RecordingKernel(
+                $this->createStub(ContainerInterface::class),
+                $this->createStub(ResponseInterface::class),
+            );
+        }
+
+        private function globals(): GlobalsFactoryInterface
+        {
+            $globals = $this->createStub(GlobalsFactoryInterface::class);
+            $globals->method('createFromGlobals')->willReturn($this->createStub(ServerRequestInterface::class));
+
+            return $globals;
+        }
+
+        private function emitterRecordingInto(RecordingKernel $kernel, bool $fails = false): ResponseEmitterInterface
+        {
+            $emitter = $this->createStub(ResponseEmitterInterface::class);
+            $emitter
+                ->method('emit')
+                ->willReturnCallback(static function () use ($kernel, $fails): void {
+                    $kernel->calls[] = 'emit';
+                    if ($fails) {
+                        throw new RuntimeException('The client went away.');
+                    }
+                });
+
+            return $emitter;
         }
     }
 }
