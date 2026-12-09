@@ -29,6 +29,14 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - Development dependencies: PHPUnit 12.5.45, psalm 6.21.4, igor-php `^0.11.0` and mago `^1.61`. `phpunit.xml` drops `cacheResult`, the PHPUnit 12.5 default.
 - `igor.json`: `Psr\` is back among the safe namespaces, which igor's own defaults include.
 
+### Fixed
+- **The client no longer waits for the post-response work under FrankenPHP.** FrankenPHP sends a response when
+  the request's handler returns, and `terminate()` ran inside the handler: a request that deferred tasks
+  (`waffle-commons/async`) answered only once every one of them had run. The runtime now calls
+  `frankenphp_finish_request()` between emit and `terminate()`, after a failed emit too. Found by SPK-01's check on
+  the workspace production image: a request deferring about half a second of work answered in about half a second,
+  and in a few milliseconds with the fix (on the laptop: a function check, not a measurement).
+
 ## [0.1.0-beta7] — 2026-11
 
 **Theme: worker-mode detection on every FrankenPHP version.**

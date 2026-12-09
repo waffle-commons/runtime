@@ -210,6 +210,11 @@ final class WaffleRuntime implements RuntimeInterface
      * may already hold the response, so a throw from either step is reported and not rethrown (D-140): the
      * worker keeps serving, and terminate() still runs after a failed emit, once for the request the kernel
      * handled.
+     *
+     * Under FrankenPHP the client holds the response only once the request is finished: FrankenPHP sends what
+     * the emitter wrote when the request's handler returns, so without frankenphp_finish_request() the client
+     * would wait for every task terminate() runs. The call hands the response over first, after a failed emit
+     * too (part of it may have been sent). Another SAPI (the CLI, the tests) has no such request to finish.
      */
     private function finish(KernelInterface $kernel, ServerRequestInterface $request, ResponseInterface $response): void
     {
@@ -217,6 +222,10 @@ final class WaffleRuntime implements RuntimeInterface
             $this->emitter->emit($response);
         } catch (Throwable $failure) {
             $this->logger?->error('Emitting the response failed; the worker keeps serving.', ['exception' => $failure]);
+        }
+
+        if (function_exists('frankenphp_finish_request')) {
+            frankenphp_finish_request();
         }
 
         if (!$kernel instanceof TerminableInterface) {
