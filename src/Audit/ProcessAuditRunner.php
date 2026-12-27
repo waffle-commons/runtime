@@ -145,6 +145,7 @@ readonly class ProcessAuditRunner implements AuditRunnerInterface
      *
      * @return resource|false
      */
+    #[\Deprecated(message: 'override startProcess() instead', since: '0.1.0-beta8')]
     protected function openProcess(array $command, array $descriptors, array &$pipes, string $workingDirectory)
     {
         return proc_open($command, $descriptors, $pipes, $workingDirectory);

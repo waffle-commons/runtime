@@ -17,7 +17,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 
 ### Deprecated
 - `Exception\ValidationException`, runtime's copy of the framework's validation failure: throw utils' `Waffle\Commons\Utils\Exception\ValidationException` (the audit classes now do) and catch contracts' `ValidationExceptionInterface`. Removed in 1.0.0-RC1 (D-101).
-- `ProcessAuditRunner::openProcess()`, since 0.1.0-beta8, removed in 1.0.0-RC1: PHP cannot declare its `resource|false` return. Override `startProcess()` instead; the runner no longer calls it (M-kernel-07).
+- `ProcessAuditRunner::openProcess()`, since 0.1.0-beta8 with the native `#[\Deprecated]` attribute, removed in 1.0.0-RC1: PHP cannot declare its `resource|false` return. Override `startProcess()` instead; the runner no longer calls it (M-kernel-07).
 
 ### Changed
 - `WaffleRuntime` reports every failure it contains to its optional logger: a `notice` for a malformed request, a `critical` entry for a request it cannot build and for a kernel that throws. A failure to build the request that is not the client's (anything but `\InvalidArgumentException`) is answered `500`, no longer `400`. Pass the application's logger as the third constructor argument: without it these failures leave no trace.
@@ -32,6 +32,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - `igor.json`: `Psr\` is back among the safe namespaces, which igor's own defaults include.
 
 ### Fixed
+- `AuditProcess::pump()` keeps reading when a poll of the child's output fails (a signal interrupted it, or the pipes cannot be watched): it lost the rest of the output, and the run then waited for the child past its deadline (M-kernel-04).
 - **The client no longer waits for the post-response work under FrankenPHP.** FrankenPHP sends a response when
   the request's handler returns, and `terminate()` ran inside the handler: a request that deferred tasks
   (`waffle-commons/async`) answered only once every one of them had run. The runtime now calls

@@ -41,18 +41,23 @@ final readonly class AuditProcess
         $finished = false;
 
         while (!$finished && hrtime(true) < $deadlineNs) {
-            $read = [$this->resources['stdout'], $this->resources['stderr']];
+            $pipes = [$this->resources['stdout'], $this->resources['stderr']];
+            $read = $pipes;
             $write = null;
             $except = null;
-            $polled = stream_select($read, $write, $except, 0, ProcessAuditRunner::SELECT_TIMEOUT_US) !== false;
+            if (stream_select($read, $write, $except, 0, ProcessAuditRunner::SELECT_TIMEOUT_US) === false) {
+                // A signal interrupted the poll, or it cannot watch these pipes: neither says the process ended.
+                // The pipes are non-blocking, so read both after the wait a poll would have made.
+                usleep(ProcessAuditRunner::SELECT_TIMEOUT_US);
+                $read = $pipes;
+            }
 
-            foreach ($polled ? $read ?? [] : [] as $stream) {
+            foreach ($read ?? [] as $stream) {
                 $key = $stream === $this->resources['stderr'] ? 'stderr' : 'stdout';
                 $buffers[$key] = self::frameLines($buffers[$key], $stream, $key === 'stderr', $onLine);
             }
 
-            // Pipes that can no longer be polled end the read: close() reaps the process.
-            $finished = !$polled || !$this->isRunning();
+            $finished = !$this->isRunning();
         }
 
         foreach ($buffers as $key => $rest) {

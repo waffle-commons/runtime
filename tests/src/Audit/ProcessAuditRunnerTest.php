@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace WaffleTests\Commons\Runtime\Audit;
 
+use phpmock\phpunit\PHPMock;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use Waffle\Commons\Runtime\Audit\AuditProcess;
 use Waffle\Commons\Runtime\Audit\ProcessAuditRunner;
 use Waffle\Commons\Utils\Exception\ValidationException;
@@ -14,6 +16,19 @@ use WaffleTests\Commons\Runtime\AbstractTestCase;
 #[CoversClass(AuditProcess::class)]
 final class ProcessAuditRunnerTest extends AbstractTestCase
 {
+    use PHPMock;
+
+    private const string AUDIT_NAMESPACE = 'Waffle\\Commons\\Runtime\\Audit';
+
+    #[\Override]
+    public static function setUpBeforeClass(): void
+    {
+        parent::setUpBeforeClass();
+
+        // Defined before the first run resolves the native function, or the mock is never called.
+        self::defineFunctionMock(self::AUDIT_NAMESPACE, 'stream_select');
+    }
+
     public function testStreamsStdoutAndStderrAndReturnsExitCode(): void
     {
         /** @var list<array{0: string, 1: bool}> $lines */
@@ -125,6 +140,58 @@ final class ProcessAuditRunnerTest extends AbstractTestCase
         static::assertStringContainsString('deadline', $last[0]);
     }
 
+    /** A poll that fails (a signal interrupted it) says nothing about the process: its output and exit code still come. */
+    public function testAFailedPollDoesNotEndTheRun(): void
+    {
+        $this
+            ->getFunctionMock(self::AUDIT_NAMESPACE, 'stream_select')
+            ->expects($this->atLeastOnce())
+            ->willReturn(false);
+        /** @var list<array{0: string, 1: bool}> $lines */
+        $lines = [];
+
+        $exit = new ProcessAuditRunner(timeoutSeconds: 10)->run(
+            '-c',
+            $this->workingDirectory(),
+            ['printf "early\n"; sleep 0.3; printf "late\n" >&2; exit 3'],
+            static function (string $line, bool $isError) use (&$lines): void {
+                $lines[] = [$line, $isError];
+            },
+        );
+
+        static::assertSame([['early', false], ['late', true]], $lines);
+        static::assertSame(3, $exit);
+    }
+
+    public function testTheDeadlineHoldsWhenThePollFails(): void
+    {
+        $this
+            ->getFunctionMock(self::AUDIT_NAMESPACE, 'stream_select')
+            ->expects($this->atLeastOnce())
+            ->willReturn(false);
+        $noop = static function (string $line, bool $isError): void {};
+
+        $exit = new ProcessAuditRunner(timeoutSeconds: 1)->run(
+            '-c',
+            $this->workingDirectory(),
+            ['exec sleep 4'],
+            $noop,
+        );
+
+        static::assertSame(ProcessAuditRunner::EXIT_TIMED_OUT, $exit);
+    }
+
+    /**
+     * @deprecated since 0.1.0-beta8: tests the deprecated ProcessAuditRunner::openProcess() (B15); removed with it in 1.0.0-RC1
+     */
+    #[IgnoreDeprecations]
+    public function testTheDeprecatedProcessSeamStillOpensAProcess(): void
+    {
+        $this->expectUserDeprecationMessageMatches('/openProcess\(\) is deprecated since 0\.1\.0-beta8/');
+
+        static::assertSame(3, new FormerSeamRunner()->exitCodeOf(['bash', '-c', 'exit 3'], $this->workingDirectory()));
+    }
+
     public function testANonPositiveTimeoutIsRefused(): void
     {
         try {
@@ -170,6 +237,23 @@ final readonly class TypedStartFailureRunner extends ProcessAuditRunner
     protected function startProcess(array $command, string $workingDirectory): ?AuditProcess
     {
         return null;
+    }
+}
+
+/**
+ * A subclass that calls the former {@see ProcessAuditRunner::openProcess()} seam.
+ *
+ * @deprecated since 0.1.0-beta8: goes through the deprecated openProcess() (B15); removed with it in 1.0.0-RC1
+ */
+final readonly class FormerSeamRunner extends ProcessAuditRunner
+{
+    /** @param list<string> $command */
+    public function exitCodeOf(array $command, string $workingDirectory): int
+    {
+        $pipes = [];
+        $process = $this->openProcess($command, [], $pipes, $workingDirectory);
+
+        return is_resource($process) ? proc_close($process) : -1;
     }
 }
 
