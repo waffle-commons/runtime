@@ -7,11 +7,10 @@
 # between requests) by flagging persistent state mutation, incomplete reset()
 # handlers, and dangerous global/superglobal access.
 #
-# It mirrors `composer mago`: the linter is expected either as the Composer
-# dev-dependency (vendor/bin/igor-php, installed via
-# `composer require --dev igor-php/igor-php`) or as a binary on PATH
-# (`go install github.com/igor-php/igor-php@latest`). Run it inside the
-# `waffle-dev` container, from anywhere — paths resolve relative to the script:
+# It mirrors `composer igor`: the linter is the release pinned in
+# scripts/igor-pinned.sh, which checks its archive before it runs it. Run it
+# inside the `waffle-dev` container, from anywhere — paths resolve relative to
+# the script:
 #
 #     ./bin/run-igor.sh
 #
@@ -43,33 +42,15 @@ log_info "Starting memory-drift audit (Igor-PHP) — runtime component…"
 # --- The igor.json config must exist ---------------------------------------
 if [[ ! -f "${CONFIG_FILE}" ]]; then
     log_error "Configuration file not found: ${CONFIG_FILE}"
-    log_error "Generate one with 'vendor/bin/igor-php init', or restore igor.json."
+    log_error "Restore igor.json from git."
     exit 1
 fi
-
-# --- Locate the Igor binary, preferring the Composer dev-dependency --------
-IGOR_BIN=""
-if [[ -x "${COMPONENT_ROOT}/vendor/bin/igor-php" ]]; then
-    IGOR_BIN="${COMPONENT_ROOT}/vendor/bin/igor-php"
-    log_info "Using Composer dev-dependency: vendor/bin/igor-php"
-elif command -v igor-php >/dev/null 2>&1; then
-    IGOR_BIN="$(command -v igor-php)"
-    log_info "Using Igor-PHP binary on PATH: ${IGOR_BIN}"
-else
-    log_error "Igor-PHP is not installed."
-    log_error "Install it as a dev-dependency (inside the waffle-dev container):"
-    log_error "    composer require --dev igor-php/igor-php"
-    log_error "…or place the Go binary on PATH:"
-    log_error "    go install github.com/igor-php/igor-php@latest"
-    exit 1
-fi
-readonly IGOR_BIN
 
 # --- Run the audit from the component root ---------------------------------
 # `.` scans the component; igor.json's "exclude" skips vendor/, tests/, var/.
 log_info "Auditing src/ for state mutation, incomplete resets, and global access…"
 
-if (cd -- "${COMPONENT_ROOT}" && "${IGOR_BIN}" --config "${CONFIG_FILE}" .); then
+if (cd -- "${COMPONENT_ROOT}" && bash scripts/igor-pinned.sh --config "${CONFIG_FILE}" .); then
     log_success "Audit passed — ΔM = 0 invariant holds. No memory drift detected."
     exit 0
 else
