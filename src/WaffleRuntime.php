@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Waffle\Commons\Runtime;
 
 use Closure;
+use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerInterface;
@@ -31,9 +32,10 @@ use Waffle\Commons\Contracts\Runtime\RuntimeInterface;
  * worker shutdown. This is what prevents User-Context, open-transaction, and
  * prepared-statement bleed from request N into request N+1.
  *
- * Failures follow {@see RuntimeInterface::loop()}: a throw from the emitter or from terminate() is reported
- * through the optional PSR-3 logger and the worker keeps serving; a failed reset() propagates and ends the
- * worker, since state that could not be released must not reach the next request.
+ * Failures follow {@see RuntimeInterface::loop()}: a request that cannot be built, a kernel that throws, and a
+ * throw from the emitter or from terminate() are reported through the PSR-3 logger, and the worker keeps serving; a
+ * failed reset() propagates and ends the worker, since state that could not be released must not reach the next
+ * request. The logger is optional, but without one these failures leave no trace: pass the application's.
  *
  * It contains NO concrete domain dependencies, ensuring maximum decoupling.
  */
@@ -46,10 +48,10 @@ final class WaffleRuntime implements RuntimeInterface
      */
     private const int GC_INTERVAL = 50;
 
-    /** Last-resort status when the request cannot be built from the SAPI. */
+    /** Last-resort status when the factory refuses a malformed request. */
     private const int STATUS_BAD_REQUEST = 400;
 
-    /** Last-resort status when the kernel throws instead of returning a response. */
+    /** Last-resort status when the request cannot be built for another reason, or when the kernel throws. */
     private const int STATUS_SERVER_ERROR = 500;
 
     public function __construct(
@@ -75,11 +77,15 @@ final class WaffleRuntime implements RuntimeInterface
                 // Build a fresh PSR-7 request from the per-request superglobals
                 // FrankenPHP repopulates inside this callback. This runs before any
                 // error-handling middleware exists, so a request the factory refuses
-                // (a hostile Host, an unsupported method) is answered here.
+                // (a method that is not a token, for example) is answered here.
                 try {
                     $request = $this->globalsFactory->createFromGlobals();
-                } catch (Throwable) {
-                    self::emitFallback(self::STATUS_BAD_REQUEST, 'Bad Request');
+                } catch (InvalidArgumentException $refusal) {
+                    $this->refuse($refusal);
+
+                    return;
+                } catch (Throwable $failure) {
+                    $this->fail('The request could not be built (500).', $failure);
 
                     return;
                 }
@@ -88,8 +94,8 @@ final class WaffleRuntime implements RuntimeInterface
                 // here escaped the kernel's own error handling: last-resort 500.
                 try {
                     $response = $kernel->handle($request);
-                } catch (Throwable) {
-                    self::emitFallback(self::STATUS_SERVER_ERROR, 'Internal Server Error');
+                } catch (Throwable $failure) {
+                    $this->fail('The kernel threw instead of answering (500).', $failure);
 
                     return;
                 }
@@ -239,6 +245,32 @@ final class WaffleRuntime implements RuntimeInterface
                 'exception' => $failure,
             ]);
         }
+    }
+
+    /**
+     * Answers a malformed request, then leaves a notice, as the error handler does for a client error. The entry
+     * names the check that refused it, not the exception's message, which can repeat what the client sent.
+     */
+    private function refuse(InvalidArgumentException $refusal): void
+    {
+        self::emitFallback(self::STATUS_BAD_REQUEST, 'Bad Request');
+
+        $this->logger?->notice('The request is malformed (400).', [
+            'exception' => $refusal::class,
+            'file' => $refusal->getFile(),
+            'line' => $refusal->getLine(),
+        ]);
+    }
+
+    /**
+     * Answers a server fault, then reports it: no other code saw it, so this entry is its only trace. The client is
+     * answered first, whatever the logger does.
+     */
+    private function fail(string $message, Throwable $failure): void
+    {
+        self::emitFallback(self::STATUS_SERVER_ERROR, 'Internal Server Error');
+
+        $this->logger?->critical($message, ['exception' => $failure]);
     }
 
     /**

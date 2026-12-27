@@ -13,12 +13,14 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - S-B1-08 (LOW, queue).
 - S-A10-01 (MEDIUM, runtime).
 - S-A03-04 (LOW, runtime).
+- Second audit, S-A09-01 (MEDIUM, runtime).
 
 ### Deprecated
 - `Exception\ValidationException`, runtime's copy of the framework's validation failure: throw utils' `Waffle\Commons\Utils\Exception\ValidationException` (the audit classes now do) and catch contracts' `ValidationExceptionInterface`. Removed in 1.0.0-RC1 (D-101).
 - `ProcessAuditRunner::openProcess()`, since 0.1.0-beta8, removed in 1.0.0-RC1: PHP cannot declare its `resource|false` return. Override `startProcess()` instead; the runner no longer calls it (M-kernel-07).
 
 ### Changed
+- `WaffleRuntime` reports every failure it contains to its optional logger: a `notice` for a malformed request, a `critical` entry for a request it cannot build and for a kernel that throws. A failure to build the request that is not the client's (anything but `\InvalidArgumentException`) is answered `500`, no longer `400`. Pass the application's logger as the third constructor argument: without it these failures leave no trace.
 - `WaffleRuntime` catches a throw from the response emitter or from `terminate()`, reports it through a new optional PSR-3 `LoggerInterface` constructor parameter, and keeps serving; `terminate()` still runs after a failed emit. A failed `reset()` still propagates and ends the worker (D-140, the `RuntimeInterface` failure rules).
 - `IgorAuditConfig` and `ProcessAuditRunner` throw utils' `ValidationException` (code 422, as before) instead of runtime's deprecated copy (D-101).
 - Requires `psr/log` ^3.0 and `waffle-commons/utils`.
