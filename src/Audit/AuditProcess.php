@@ -19,6 +19,15 @@ use Closure;
  */
 final readonly class AuditProcess
 {
+    /** How long a process asked to end may take before it is killed: two seconds, in nanoseconds. */
+    private const int STOP_GRACE_NS = 2_000_000_000;
+
+    /** The wait between two looks at a process that was asked to end, in microseconds. */
+    private const int STOP_POLL_US = 20_000;
+
+    /** SIGKILL, which no process can catch. Its number, because the constant needs ext-pcntl. */
+    private const int SIGNAL_KILL = 9;
+
     /**
      * @param array{process: resource, stdout: resource, stderr: resource} $resources
      */
@@ -84,11 +93,24 @@ final readonly class AuditProcess
     }
 
     /**
-     * Stops a process that is still running, then releases it like {@see self::close()}.
+     * Stops a process that is still running, then releases it like {@see self::close()}. It is asked to end first,
+     * so that it can clean up, and killed when it is still there after {@see self::STOP_GRACE_NS}: a script that
+     * catches the signal and goes on cannot hold the caller. A program the process started is not followed.
      */
     public function terminate(): void
     {
-        proc_terminate($this->resources['process']);
+        $process = $this->resources['process'];
+        proc_terminate($process);
+
+        $graceEndsNs = hrtime(true) + self::STOP_GRACE_NS;
+        while (proc_get_status($process)['running'] && hrtime(true) < $graceEndsNs) {
+            usleep(self::STOP_POLL_US);
+        }
+
+        if (proc_get_status($process)['running']) {
+            proc_terminate($process, self::SIGNAL_KILL);
+        }
+
         $this->close();
     }
 

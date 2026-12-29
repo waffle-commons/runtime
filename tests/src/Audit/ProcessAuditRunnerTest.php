@@ -7,6 +7,7 @@ namespace WaffleTests\Commons\Runtime\Audit;
 use phpmock\phpunit\PHPMock;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
+use PHPUnit\Framework\Attributes\TestWith;
 use Waffle\Commons\Runtime\Audit\AuditProcess;
 use Waffle\Commons\Runtime\Audit\ProcessAuditRunner;
 use Waffle\Commons\Utils\Exception\ValidationException;
@@ -138,6 +139,33 @@ final class ProcessAuditRunnerTest extends AbstractTestCase
         $last = $lines[count($lines) - 1];
         static::assertTrue($last[1], 'The timeout must be reported on the error stream');
         static::assertStringContainsString('deadline', $last[0]);
+    }
+
+    /**
+     * A script may catch the stop signal and go on: the deadline is a bound all the same. The second script is shaped
+     * like igor.sh, whose shell only handles the signal once the program it waits for has ended.
+     */
+    #[TestWith(['trap "" TERM; printf "started\n"; sleep 12; true'], 'ignores the signal')]
+    #[TestWith(['trap "true" TERM; printf "started\n"; sleep 12; true'], 'handles it once its own child ends')]
+    public function testAProcessThatOutlivesTheStopSignalIsKilled(string $script): void
+    {
+        /** @var list<array{0: string, 1: bool}> $lines */
+        $lines = [];
+
+        $started = hrtime(true);
+        $exit = new ProcessAuditRunner(timeoutSeconds: 1)->run(
+            '-c',
+            $this->workingDirectory(),
+            [$script],
+            static function (string $line, bool $isError) use (&$lines): void {
+                $lines[] = [$line, $isError];
+            },
+        );
+        $elapsedSeconds = (hrtime(true) - $started) / 1_000_000_000;
+
+        static::assertSame(ProcessAuditRunner::EXIT_TIMED_OUT, $exit);
+        static::assertLessThan(6, $elapsedSeconds, 'The run must end soon after its deadline, not with the script');
+        static::assertContains(['started', false], $lines);
     }
 
     /** A poll that fails (a signal interrupted it) says nothing about the process: its output and exit code still come. */

@@ -36,6 +36,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - `igor.json`: `Psr\` is back among the safe namespaces, which igor's own defaults include.
 
 ### Fixed
+- `ProcessAuditRunner` ends a run within about two seconds of its deadline, whatever the script does with the stop signal: a script that caught it and went on, as `igor.sh` did while its auditor hung, kept the caller waiting for as long as it ran.
 - `AuditProcess::pump()` keeps reading when a poll of the child's output fails (a signal interrupted it, or the pipes cannot be watched): it lost the rest of the output, and the run then waited for the child past its deadline (M-kernel-04).
 - **The client no longer waits for the post-response work under FrankenPHP.** FrankenPHP sends a response when
   the request's handler returns, and `terminate()` ran inside the handler: a request that deferred tasks
