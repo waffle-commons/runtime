@@ -1,6 +1,6 @@
 # Igor-PHP — Local Setup & Violation-Resolution Guide (`runtime`)
 
-This guide explains how to install, run, and clear the findings reported by
+This guide explains how to run Igor-PHP and clear the findings reported by
 **Igor-PHP** on the `waffle-commons/runtime` component, so the runtime keeps its
 zero-memory-drift invariant (**ΔM = 0**) under FrankenPHP resident-worker mode.
 
@@ -17,46 +17,28 @@ persistent **state mutation**, **incomplete resets**, and **dangerous global acc
 > Waffle is not Symfony, so that auto-discovery does not apply; Igor still runs its
 > framework-agnostic mutation / reset / global-access analysis on our source.
 
-## 1. Install Igor-PHP
+## 1. Set up
 
-### Option A — Composer dev-dependency (recommended)
-
-This mirrors how `mago` is installed and keeps the toolchain reproducible. Run it
-inside the `waffle-dev` container:
-
-```bash
-docker exec -it -w /waffle-commons/runtime waffle-dev \
-    composer require --dev igor-php/igor-php
-```
-
-Composer resolves the correct version, updates `composer.lock`, and exposes the
-binary at `vendor/bin/igor-php`.
-
-### Option B — Standalone Go binary
-
-If you prefer a global binary (e.g. for use outside the container), install it with
-the Go toolchain (Go ≥ 1.21):
-
-```bash
-go install github.com/igor-php/igor-php@latest
-```
-
-The wrapper script auto-detects a binary on `PATH` when `vendor/bin/igor-php` is
-absent.
+`composer install` is enough: `igor-php/igor-php` is a development dependency. The
+package holds the `#[WorkerSafe]` attribute and a bootstrapper, `vendor/bin/igor-php`,
+which downloads the linter's binary when it is missing and runs it unchecked. So
+nothing here calls it: `scripts/igor-pinned.sh` downloads the pinned release once,
+checks its archive against the SHA-256 written in the script, and runs the archive's
+own binary.
 
 ## 2. Run the audit
 
 Any of the following work from the component root, inside `waffle-dev`:
 
 ```bash
-# Composer alias (added to runtime/composer.json):
+# Composer alias (runtime/composer.json):
 composer igor
 
 # Colored wrapper with explicit pass/fail messaging:
 ./bin/run-igor.sh
 
-# Raw binary (reads ./igor.json by default):
-vendor/bin/igor-php .
+# The pinned linter with other arguments (it reads ./igor.json by default):
+bash scripts/igor-pinned.sh --output json .
 ```
 
 Configuration lives in `runtime/igor.json`. Only keys Igor actually understands are

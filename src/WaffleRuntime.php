@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Waffle\Commons\Runtime;
 
 use Closure;
+use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Throwable;
 use Waffle\Commons\Contracts\Core\KernelInterface;
 use Waffle\Commons\Contracts\Core\TerminableInterface;
 use Waffle\Commons\Contracts\Http\GlobalsFactoryInterface;
@@ -29,6 +32,11 @@ use Waffle\Commons\Contracts\Runtime\RuntimeInterface;
  * worker shutdown. This is what prevents User-Context, open-transaction, and
  * prepared-statement bleed from request N into request N+1.
  *
+ * Failures follow {@see RuntimeInterface::loop()}: a request that cannot be built, a kernel that throws, and a
+ * throw from the emitter or from terminate() are reported through the PSR-3 logger, and the worker keeps serving; a
+ * failed reset() propagates and ends the worker, since state that could not be released must not reach the next
+ * request. The logger is optional, but without one these failures leave no trace: pass the application's.
+ *
  * It contains NO concrete domain dependencies, ensuring maximum decoupling.
  */
 final class WaffleRuntime implements RuntimeInterface
@@ -40,14 +48,17 @@ final class WaffleRuntime implements RuntimeInterface
      */
     private const int GC_INTERVAL = 50;
 
-    private readonly GlobalsFactoryInterface $globalsFactory;
-    private readonly ResponseEmitterInterface $emitter;
+    /** Last-resort status when the factory refuses a malformed request. */
+    private const int STATUS_BAD_REQUEST = 400;
 
-    public function __construct(GlobalsFactoryInterface $globalsFactory, ResponseEmitterInterface $emitter)
-    {
-        $this->globalsFactory = $globalsFactory;
-        $this->emitter = $emitter;
-    }
+    /** Last-resort status when the request cannot be built for another reason, or when the kernel throws. */
+    private const int STATUS_SERVER_ERROR = 500;
+
+    public function __construct(
+        private readonly GlobalsFactoryInterface $globalsFactory,
+        private readonly ResponseEmitterInterface $emitter,
+        private readonly ?LoggerInterface $logger = null,
+    ) {}
 
     #[\Override]
     public function loop(KernelInterface $kernel, int $maxRequests = 500): void
@@ -64,21 +75,33 @@ final class WaffleRuntime implements RuntimeInterface
 
             try {
                 // Build a fresh PSR-7 request from the per-request superglobals
-                // FrankenPHP repopulates inside this callback.
-                $request = $this->globalsFactory->createFromGlobals();
+                // FrankenPHP repopulates inside this callback. This runs before any
+                // error-handling middleware exists, so a request the factory refuses
+                // (a method that is not a token, for example) is answered here.
+                try {
+                    $request = $this->globalsFactory->createFromGlobals();
+                } catch (InvalidArgumentException $refusal) {
+                    $this->refuse($refusal);
 
-                // Hot path: turn the Request into a Response via the Kernel.
-                $response = $kernel->handle($request);
+                    return;
+                } catch (Throwable $failure) {
+                    $this->fail('The request could not be built (500).', $failure);
 
-                // Emit the Response to the client.
-                $this->emitter->emit($response);
-
-                // Post-response hook (terminate): heavy async work runs AFTER the
-                // client already holds the response, BEFORE request-state reset.
-                // Optional capability — skipped for non-terminable kernels.
-                if ($kernel instanceof TerminableInterface) {
-                    $kernel->terminate($request, $response);
+                    return;
                 }
+
+                // Hot path: turn the Request into a Response via the Kernel. A throw
+                // here escaped the kernel's own error handling: last-resort 500.
+                try {
+                    $response = $kernel->handle($request);
+                } catch (Throwable $failure) {
+                    $this->fail('The kernel threw instead of answering (500).', $failure);
+
+                    return;
+                }
+
+                // Emit the Response, then run the kernel's post-response work.
+                $this->finish($kernel, $request, $response);
             } finally {
                 // ΔM=0 INVARIANT — release request-scoped state AFTER each request
                 // (even on throw), before the next iteration. This is the single
@@ -185,6 +208,86 @@ final class WaffleRuntime implements RuntimeInterface
         $handler();
 
         return null;
+    }
+
+    /**
+     * Emits the response, then runs the post-response hook (terminate): heavy work runs AFTER the client holds
+     * the response, BEFORE request-state reset, and is skipped for a kernel that is not terminable. The client
+     * may already hold the response, so a throw from either step is reported and not rethrown (D-140): the
+     * worker keeps serving, and terminate() still runs after a failed emit, once for the request the kernel
+     * handled.
+     *
+     * Under FrankenPHP the client holds the response only once the request is finished: FrankenPHP sends what
+     * the emitter wrote when the request's handler returns, so without frankenphp_finish_request() the client
+     * would wait for every task terminate() runs. The call hands the response over first, after a failed emit
+     * too (part of it may have been sent). Another SAPI (the CLI, the tests) has no such request to finish.
+     */
+    private function finish(KernelInterface $kernel, ServerRequestInterface $request, ResponseInterface $response): void
+    {
+        try {
+            $this->emitter->emit($response);
+        } catch (Throwable $failure) {
+            $this->logger?->error('Emitting the response failed; the worker keeps serving.', ['exception' => $failure]);
+        }
+
+        if (function_exists('frankenphp_finish_request')) {
+            frankenphp_finish_request();
+        }
+
+        if (!$kernel instanceof TerminableInterface) {
+            return;
+        }
+
+        try {
+            $kernel->terminate($request, $response);
+        } catch (Throwable $failure) {
+            $this->logger?->error('The kernel\'s post-response work failed; the worker keeps serving.', [
+                'exception' => $failure,
+            ]);
+        }
+    }
+
+    /**
+     * Answers a malformed request, then leaves a notice, as the error handler does for a client error. The entry
+     * names the check that refused it, not the exception's message, which can repeat what the client sent.
+     */
+    private function refuse(InvalidArgumentException $refusal): void
+    {
+        self::emitFallback(self::STATUS_BAD_REQUEST, 'Bad Request');
+
+        $this->logger?->notice('The request is malformed (400).', [
+            'exception' => $refusal::class,
+            'file' => $refusal->getFile(),
+            'line' => $refusal->getLine(),
+        ]);
+    }
+
+    /**
+     * Answers a server fault, then reports it: no other code saw it, so this entry is its only trace. The client is
+     * answered first, whatever the logger does.
+     */
+    private function fail(string $message, Throwable $failure): void
+    {
+        self::emitFallback(self::STATUS_SERVER_ERROR, 'Internal Server Error');
+
+        $this->logger?->critical($message, ['exception' => $failure]);
+    }
+
+    /**
+     * Last-resort response written straight to the SAPI, with a fixed body and no
+     * detail of the failure: nothing of the request graph is trusted at this point,
+     * the emitter included. Skipped when output has already started.
+     */
+    private static function emitFallback(int $status, string $body): void
+    {
+        if (headers_sent()) {
+            return;
+        }
+
+        http_response_code($status);
+        header('Content-Type: text/plain; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo $body;
     }
 
     /**

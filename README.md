@@ -30,6 +30,7 @@ A single class: `Waffle\Commons\Runtime\WaffleRuntime` implementing `Waffle\Comm
 public function __construct(
     GlobalsFactoryInterface $globalsFactory,   // required — wired by the app bootstrap
     ResponseEmitterInterface $emitter,         // required — wired by the app bootstrap
+    ?LoggerInterface $logger = null,           // optional PSR-3 logger: reports every failure the runtime contains
 );
 
 public function loop(KernelInterface $kernel, int $maxRequests = 500): void;
@@ -43,8 +44,10 @@ declare(strict_types=1);
 
 use Waffle\Commons\Http\Emitter\ResponseEmitter;
 use Waffle\Commons\Http\Factory\GlobalsFactory;
+use Waffle\Commons\Log\Channel\LogChannel;
 use Waffle\Commons\Runtime\WaffleRuntime;
 use App\Factory\AppKernelFactory;
+use App\Factory\LoggerFactory;
 
 require __DIR__ . '/../vendor/autoload.php';
 
@@ -52,8 +55,10 @@ define('APP_ROOT', dirname(__DIR__));
 
 $kernel = AppKernelFactory::create(env: getenv('APP_ENV') ?: 'prod', debug: false);
 
-// The app wires the concrete http factory + emitter into the agnostic runtime.
-(new WaffleRuntime(new GlobalsFactory(), new ResponseEmitter()))->loop($kernel, maxRequests: 500);
+// The app wires the concrete http factory + emitter into the agnostic runtime, and its logger: the
+// only trace of a failure outside the error handler.
+$runtime = new WaffleRuntime(new GlobalsFactory(), new ResponseEmitter(), LoggerFactory::create(LogChannel::CORE));
+$runtime->loop($kernel, maxRequests: 500);
 ```
 
 ## 🔄 The loop contract
@@ -64,7 +69,8 @@ $kernel = AppKernelFactory::create(env: getenv('APP_ENV') ?: 'prod', debug: fals
    - calls `$kernel->handle($request)` (the hot path),
    - emits the response via the injected `ResponseEmitterInterface`.
 3. **Garbage-collect periodically.** Every 50 requests, `gc_collect_cycles()` is called to keep long-running worker memory bounded.
-4. **Reset after every request.** The handler's `finally` calls `$kernel->reset()` and closes the request and response bodies, even when the request throws — nothing request-scoped waits for worker shutdown.
+4. **Contain and report.** A malformed request gets a last-resort `400` and a `notice`; any other failure to build the request, and a kernel that throws, a `500` and a `critical` entry; a throw from the emitter or from `terminate()`, an `error` entry. The worker keeps serving. Without a logger these failures leave no trace.
+5. **Reset after every request.** The handler's `finally` calls `$kernel->reset()` and closes the request and response bodies, even when the request throws — nothing request-scoped waits for worker shutdown.
 
 **Worker-mode detection.** Outside worker mode the runtime executes the handler once and returns — no infinite loop:
 - without `frankenphp_handle_request()` (CLI, tests), directly;
@@ -79,7 +85,7 @@ $kernel = AppKernelFactory::create(env: getenv('APP_ENV') ?: 'prod', debug: fals
 
 ## 🧭 Architectural boundary (`mago guard`)
 
-An active dependency **perimeter** is enforced on every CI run by `vendor/bin/mago guard` (bundled into `composer mago`; zero baselines). The rules live in [`mago.toml`](./mago.toml) under `[guard.perimeter]` — a forbidden `use` statement fails the build, not a reviewer.
+An active dependency **perimeter** is enforced on every CI run by `composer guard` (bundled into `composer mago`; zero baselines). The rules live in [`mago.toml`](./mago.toml) under `[guard.perimeter]` — a forbidden `use` statement fails the build, not a reviewer.
 
 Production code under `Waffle\Commons\Runtime` may depend **only** on:
 

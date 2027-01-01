@@ -6,7 +6,7 @@ namespace WaffleTests\Commons\Runtime\Audit;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use Waffle\Commons\Runtime\Audit\IgorAuditConfig;
-use Waffle\Commons\Runtime\Exception\ValidationException;
+use Waffle\Commons\Utils\Exception\ValidationException;
 use WaffleTests\Commons\Runtime\AbstractTestCase;
 
 #[CoversClass(IgorAuditConfig::class)]

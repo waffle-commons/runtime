@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use ReflectionClass;
 use Waffle\Commons\Contracts\Container\ContainerInterface;
 use Waffle\Commons\Contracts\Core\KernelInterface;
 use Waffle\Commons\Contracts\Core\TerminableInterface;
@@ -154,5 +155,25 @@ class WaffleRuntimeTest extends AbstractTestCase
         static::assertSame($this->request, $kernel->handledRequest);
         static::assertSame($this->request, $kernel->terminatedRequest, 'terminate() must receive the handled request');
         static::assertSame($response, $kernel->terminatedResponse, 'terminate() must receive the emitted response');
+    }
+
+    // A reflection check: the shared mocks built in setUp() are intentionally unused.
+    #[AllowMockObjectsWithoutExpectations]
+    public function testCollaboratorsArePromotedReadonlyConstructorProperties(): void
+    {
+        $constructor = new ReflectionClass(WaffleRuntime::class)->getConstructor();
+        static::assertNotNull($constructor);
+
+        $parameters = $constructor->getParameters();
+        static::assertSame(
+            ['globalsFactory', 'emitter', 'logger'],
+            array_map(static fn($p) => $p->getName(), $parameters),
+        );
+        foreach ($parameters as $parameter) {
+            static::assertTrue($parameter->isPromoted(), $parameter->getName() . ' must be a promoted property');
+            $property = new ReflectionClass(WaffleRuntime::class)->getProperty($parameter->getName());
+            static::assertTrue($property->isReadOnly(), $parameter->getName() . ' must be readonly');
+            static::assertTrue($property->isPrivate(), $parameter->getName() . ' must stay private');
+        }
     }
 }

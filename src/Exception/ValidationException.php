@@ -15,6 +15,10 @@ use Waffle\Commons\Contracts\Exception\Validation\ValidationExceptionInterface;
  * Implements the contracts marker so the framework's RFC 7807 renderer maps it
  * to HTTP 422 when it ever surfaces on a request path; on the CLI audit path it
  * simply signals malformed input.
+ *
+ * @deprecated since 0.1.0-beta8: runtime's copy of the framework's validation failure; use
+ *             Waffle\Commons\Utils\Exception\ValidationException, and catch
+ *             Contracts\Exception\Validation\ValidationExceptionInterface; removed in 1.0.0-RC1
  */
 final class ValidationException extends RuntimeException implements ValidationExceptionInterface
 {
